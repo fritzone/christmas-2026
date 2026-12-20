@@ -1,0 +1,51 @@
+#version 460 core
+// GPU-side snowfall: every flake is integrated in a compute shader and the
+// field wraps around the camera so it never runs out.
+layout(local_size_x = 256) in;
+
+#include "common.glsl"
+
+struct Flake {
+    vec4 positionSize;   // xyz = world position, w = radius
+    vec4 velocityPhase;  // xyz = velocity, w = sway phase
+};
+
+layout(std430, binding = 3) buffer SnowBuffer { Flake flakes[]; };
+
+uniform float uDeltaTime;
+uniform float uTime;
+uniform vec3  uBoxCenter;
+uniform vec3  uBoxExtent;
+uniform int   uCount;
+uniform float uWindStrength;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(uCount)) return;
+
+    vec3 p = flakes[i].positionSize.xyz;
+    vec3 vel = flakes[i].velocityPhase.xyz;
+    float phase = flakes[i].velocityPhase.w;
+
+    // Tumbling drift: a per-flake sway on top of the prevailing wind.
+    vec3 sway = vec3(sin(uTime * 1.7 + phase) * 0.42 + uWindStrength,
+                     0.0,
+                     cos(uTime * 1.31 + phase * 1.7) * 0.42);
+    p += (vel + sway) * uDeltaTime;
+
+    // Landed: respawn at the top of the box in a fresh spot.
+    if (p.y < uBoxCenter.y - uBoxExtent.y) {
+        p.y = uBoxCenter.y + uBoxExtent.y;
+        p.x = uBoxCenter.x + (hash11(float(i) + uTime * 0.37) * 2.0 - 1.0) * uBoxExtent.x;
+        p.z = uBoxCenter.z + (hash11(float(i) * 1.73 + uTime * 0.53) * 2.0 - 1.0) * uBoxExtent.z;
+    }
+
+    // Wrap horizontally so the flurry follows the camera.
+    vec3 rel = p - uBoxCenter;
+    p.x -= 2.0 * uBoxExtent.x * step(uBoxExtent.x, rel.x);
+    p.x += 2.0 * uBoxExtent.x * step(rel.x, -uBoxExtent.x);
+    p.z -= 2.0 * uBoxExtent.z * step(uBoxExtent.z, rel.z);
+    p.z += 2.0 * uBoxExtent.z * step(rel.z, -uBoxExtent.z);
+
+    flakes[i].positionSize.xyz = p;
+}

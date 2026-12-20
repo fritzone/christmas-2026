@@ -1,0 +1,68 @@
+#version 460 core
+// Forward+ light culling: one invocation per froxel of a 16x8x24 view-space
+// grid. Each cluster gets the list of point lights that can reach it, so the
+// fragment shader only ever loops over a handful of the ~200 fairy lights.
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+#include "common.glsl"
+
+struct Light {
+    vec4 positionRadius;
+    vec4 colorIntensity;
+};
+
+layout(std430, binding = 0) readonly buffer LightBuffer { Light lights[]; };
+layout(std430, binding = 1) writeonly buffer ClusterCountBuffer { uint clusterCounts[]; };
+layout(std430, binding = 2) writeonly buffer ClusterIndexBuffer { uint clusterIndices[]; };
+
+uniform mat4  uView;
+uniform int   uLightCount;
+uniform float uZNear;
+uniform float uZFar;
+uniform float uTanHalfFovY;
+uniform float uAspect;
+
+void main() {
+    uvec3 cell = gl_GlobalInvocationID;
+    if (cell.x >= uint(CLUSTER_X) || cell.y >= uint(CLUSTER_Y) || cell.z >= uint(CLUSTER_Z)) return;
+    uint cluster = (cell.z * uint(CLUSTER_Y) + cell.y) * uint(CLUSTER_X) + cell.x;
+
+    // Exponential depth slices: constant relative precision across the range.
+    float ratio = uZFar / uZNear;
+    float dNear = uZNear * pow(ratio, float(cell.z) / float(CLUSTER_Z));
+    float dFar  = uZNear * pow(ratio, float(cell.z + 1u) / float(CLUSTER_Z));
+
+    vec2 ndcX = vec2(2.0 * float(cell.x) / float(CLUSTER_X) - 1.0,
+                     2.0 * float(cell.x + 1u) / float(CLUSTER_X) - 1.0);
+    vec2 ndcY = vec2(2.0 * float(cell.y) / float(CLUSTER_Y) - 1.0,
+                     2.0 * float(cell.y + 1u) / float(CLUSTER_Y) - 1.0);
+
+    // The frustum corners of this froxel, in view space.
+    vec3 mn = vec3(1e30);
+    vec3 mx = vec3(-1e30);
+    for (int i = 0; i < 2; ++i) {
+        float d = (i == 0) ? dNear : dFar;
+        for (int a = 0; a < 2; ++a) {
+            for (int b = 0; b < 2; ++b) {
+                vec3 p = vec3(ndcX[a] * uTanHalfFovY * uAspect * d, ndcY[b] * uTanHalfFovY * d, -d);
+                mn = min(mn, p);
+                mx = max(mx, p);
+            }
+        }
+    }
+
+    uint count = 0u;
+    uint base = cluster * uint(MAX_LIGHTS_PER_CLUSTER);
+    for (int i = 0; i < uLightCount && count < uint(MAX_LIGHTS_PER_CLUSTER); ++i) {
+        vec3 centerView = (uView * vec4(lights[i].positionRadius.xyz, 1.0)).xyz;
+        float radius = lights[i].positionRadius.w;
+        // Sphere versus AABB: squared distance to the closest point.
+        vec3 closest = clamp(centerView, mn, mx);
+        vec3 delta = centerView - closest;
+        if (dot(delta, delta) <= radius * radius) {
+            clusterIndices[base + count] = uint(i);
+            ++count;
+        }
+    }
+    clusterCounts[cluster] = count;
+}

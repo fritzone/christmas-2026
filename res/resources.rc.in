@@ -1,0 +1,6 @@
+// Generated from resources.rc.in by CMake: paths are absolute so the resource
+// compiler does not care what directory it runs in.
+// The numeric ids must match src/resources.h.
+101 RCDATA "@CHR3D_MUSIC_FILE@"
+102 RCDATA "@CHR3D_LYRICS_FILE@"
+112 RCDATA "@CHR3D_FONT_MATHILDA@"
